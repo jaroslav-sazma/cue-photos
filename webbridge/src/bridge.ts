@@ -1,4 +1,4 @@
-import Api from '../../third_party/gptk/src/api/api';
+import Api, { isApiRejection } from '../../third_party/gptk/src/api/api';
 import type { AlbumsPage, AlbumItemsPage, BulkMediaInfo, LibraryTimelinePage, TrashPage } from '../../third_party/gptk/src/types';
 
 // Raw page-wise calls only: the native side drives paging, chunking and cancellation,
@@ -151,10 +151,11 @@ const bridge = {
       await api.makeApiRequest(rpcid, payload);
     } catch (e) {
       // mutation RPCs may answer with an empty payload; gptk's client calls that an
-      // error even when the rename landed. The native side verifies the new title
-      // against a fresh album list, so swallowing this cannot fake a success.
-      const message = e instanceof Error ? e.message : String(e);
-      if (!message.includes('Missing payload in parsed response')) throw e;
+      // error even when the rename landed (a rejection without a status code is
+      // exactly that case; one with a code is a real refusal). The native side
+      // verifies the new title against a fresh album list, so swallowing this
+      // cannot fake a success.
+      if (!isApiRejection(e) || e.code !== undefined) throw e;
     }
   },
   async shareAlbum(albumMediaKey: string, emails: string[]): Promise<void> {

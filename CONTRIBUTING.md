@@ -28,8 +28,9 @@ documentation lives in `README.md`, the privacy picture in `PRIVACY.md`.
   Paging, chunking, cancellation and progress all live on the Swift side. Every RPC
   races a 60-second timeout; idempotent calls get one silent retry (a timed-out `createAlbum`
   does not — it may have landed, and a retry could duplicate the album). The Toolkit's client
-  additionally retries each request up to three times internally; the bridge-built `LjmOue`
-  and `SFKp8c` requests send exactly once.
+  additionally retries transport failures and empty payloads up to three times internally (an
+  error status from Google fails at once); the bridge-built `LjmOue` and `SFKp8c` requests send
+  exactly once.
 - **PhotosService** (`Photos/PhotosService.swift`) is the typed Swift face of the bridge. All
   traffic flows through a 3-slot `RPCLimiter`. Bulk writes go in 250-item chunks and report the
   exact dedupKeys that succeeded and failed — never bare counts.

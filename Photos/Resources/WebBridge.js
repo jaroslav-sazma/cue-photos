@@ -184,9 +184,9 @@
       timezoneOffset: itemData?.[1]?.[7],
       creationTimestamp: itemData?.[1]?.[8],
       size: itemData?.[1]?.[9],
-      takesUpSpace: itemData?.[1]?.at(-1)?.[0] === void 0 ? null : itemData?.[1]?.at(-1)?.[0] === 1,
+      takesUpSpace: itemData?.[1]?.at(-1)?.[0] == null ? null : itemData?.[1]?.at(-1)?.[0] === 1,
       spaceTaken: itemData?.[1]?.at(-1)?.[1],
-      isOriginalQuality: itemData?.[1]?.at(-1)?.[2] === void 0 ? null : itemData?.[1]?.at(-1)?.[2] === 2
+      isOriginalQuality: itemData?.[1]?.at(-1)?.[2] == null ? null : itemData?.[1]?.at(-1)?.[2] === 2
     };
   }
   function itemInfoExtParse(itemData) {
@@ -226,9 +226,9 @@
       cameraInfo: itemData[0]?.[23],
       albums: itemData[0]?.[19]?.map((album) => albumParse(album)),
       source,
-      takesUpSpace: itemData[0]?.[30]?.[0] === void 0 ? null : itemData[0]?.[30]?.[0] === 1,
+      takesUpSpace: itemData[0]?.[30]?.[0] == null ? null : itemData[0]?.[30]?.[0] === 1,
       spaceTaken: itemData[0]?.[30]?.[1],
-      isOriginalQuality: itemData[0]?.[30]?.[2] === void 0 ? null : itemData[0][30][2] === 2,
+      isOriginalQuality: itemData[0]?.[30]?.[2] == null ? null : itemData[0][30][2] === 2,
       savedToYourPhotos: itemData[0]?.[12].filter((subArray) => subArray.includes(20)).length === 0,
       owner,
       geoLocation: {
@@ -257,9 +257,9 @@
       downloadOriginalUrl: itemData?.[7],
       savedToYourPhotos: extObj?.[163238866]?.length > 0,
       isArchived: itemData[0]?.[13],
-      takesUpSpace: extObj?.[318563170]?.[0]?.[0] === void 0 ? null : extObj?.[318563170]?.[0]?.[0] === 1,
+      takesUpSpace: extObj?.[318563170]?.[0]?.[0] == null ? null : extObj?.[318563170]?.[0]?.[0] === 1,
       spaceTaken: extObj?.[318563170]?.[0]?.[1],
-      isOriginalQuality: extObj?.[318563170]?.[0]?.[2] === void 0 ? null : extObj?.[318563170]?.[0]?.[2] === 2,
+      isOriginalQuality: extObj?.[318563170]?.[0]?.[2] == null ? null : extObj?.[318563170]?.[0]?.[2] === 2,
       isFavorite: extObj?.[163238866]?.[0],
       duration: extObj?.[76647426]?.[0],
       isLivePhoto: extObj?.[146008172] ? true : false,
@@ -341,12 +341,51 @@
   };
 
   // ../third_party/gptk/src/api/api.ts
+  var ApiRequestError = class extends Error {
+    constructor(message, options) {
+      super(message);
+      this.name = "ApiRequestError";
+      this.rpcid = options.rpcid;
+      this.code = options.code;
+      this.retryable = options.retryable;
+    }
+  };
+  function isApiRejection(error) {
+    return error instanceof ApiRequestError && !error.retryable;
+  }
+  var TaskStoppedError = class extends Error {
+    constructor(message) {
+      super(message);
+      this.name = "TaskStoppedError";
+    }
+  };
+  var MissingPayloadError = class extends Error {
+    constructor() {
+      super("Missing payload in response");
+      this.name = "MissingPayloadError";
+    }
+  };
   var Api = class _Api {
     static {
       this.MAX_RETRIES = 3;
     }
     static {
       this.RETRY_BASE_DELAY_MS = 2e3;
+    }
+    static {
+      this.REQUEST_TIMEOUT_MS = 6e4;
+    }
+    constructor(options = {}) {
+      this.isTaskActive = options.isTaskActive ?? (() => true);
+    }
+    /**
+     * Reads the status code from a `wrb.fr` error envelope, e.g.
+     * `["wrb.fr","w7TP3c",null,null,null,[3],"generic"]` → `3`.
+     */
+    static envelopeErrorCode(envelope) {
+      const status = envelope[5];
+      const code = Array.isArray(status) ? status[0] : status;
+      return typeof code === "number" ? code : void 0;
     }
     /**
      * Core RPC request with retry and response validation.
@@ -356,6 +395,16 @@
      * `wrb.fr` envelope (e.g. rate-limiting, timeouts).  Previously this
      * caused `JSON.parse(undefined)` to throw an opaque SyntaxError.
      * We now validate every step and retry with exponential backoff.
+     *
+     * Network errors, timeouts, HTTP errors, empty bodies and missing
+     * envelopes are retried. An envelope that carries an error status
+     * instead of a payload is a rejection: it throws a non-retryable
+     * {@link ApiRequestError} right away. An envelope with neither a payload
+     * nor an error status is retried (it can be transient); if every attempt
+     * returns one, it is treated as a rejection too; a mix of missing
+     * payloads and transport failures stays retryable. 3.3.0 already failed on
+     * it, and successful writes in use return a payload, while rejected
+     * batches of items the user doesn't own came back this way (#108, #151).
      *
      * @param rpcid - The RPC method identifier (e.g. `'lcxiM'`, `'EzkLib'`).
      * @param requestData - The payload to send, will be JSON-stringified.
@@ -376,20 +425,34 @@
       const paramsString = Object.keys(params).map((key) => `${key}=${encodeURIComponent(params[key])}`).join("&");
       const url = `https://photos.google.com${windowGlobalData.path}data/batchexecute?${paramsString}`;
       let lastError = null;
+      let missingPayloadAttempts = 0;
       for (let attempt = 1; attempt <= _Api.MAX_RETRIES; attempt++) {
+        if (!this.isTaskActive()) {
+          throw new TaskStoppedError(`${rpcid} was not ${attempt > 1 ? "retried" : "sent"} because the task was stopped`);
+        }
         try {
-          const response = await fetch(url, {
-            headers: {
-              "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
-            },
-            body: requestDataString,
-            method: "POST",
-            credentials: "include"
-          });
-          if (!response.ok) {
-            throw new Error(`HTTP ${response.status} ${response.statusText}`);
+          let response;
+          let responseBody;
+          try {
+            response = await fetch(url, {
+              headers: {
+                "content-type": "application/x-www-form-urlencoded;charset=UTF-8"
+              },
+              body: requestDataString,
+              method: "POST",
+              credentials: "include",
+              signal: AbortSignal.timeout(_Api.REQUEST_TIMEOUT_MS)
+            });
+            if (!response.ok) {
+              throw new Error(`HTTP ${response.status} ${response.statusText}`);
+            }
+            responseBody = await response.text();
+          } catch (error) {
+            if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+              throw new Error(`Request timed out after ${_Api.REQUEST_TIMEOUT_MS / 1e3}s`);
+            }
+            throw error;
           }
-          const responseBody = await response.text();
           if (!responseBody) {
             throw new Error("Empty response body");
           }
@@ -397,13 +460,26 @@
           if (jsonLines.length === 0) {
             throw new Error("No wrb.fr envelope found in response");
           }
-          const parsedData = JSON.parse(jsonLines[0]);
-          if (!parsedData?.[0]?.[2]) {
-            throw new Error("Missing payload in parsed response");
+          const envelope = JSON.parse(jsonLines[0])?.[0];
+          if (!Array.isArray(envelope)) {
+            throw new Error("Malformed wrb.fr envelope");
           }
-          return JSON.parse(parsedData[0][2]);
+          const payload = envelope[2];
+          if (payload === null || payload === void 0 || payload === "") {
+            const code = _Api.envelopeErrorCode(envelope);
+            if (code !== void 0) {
+              throw new ApiRequestError(`Google API error ${code} for ${rpcid}`, { rpcid, code, retryable: false });
+            }
+            throw new MissingPayloadError();
+          }
+          return JSON.parse(payload);
         } catch (error) {
+          if (isApiRejection(error)) {
+            console.error(`Error in ${rpcid} request:`, error.message);
+            throw error;
+          }
           lastError = error instanceof Error ? error : new Error(String(error));
+          if (error instanceof MissingPayloadError) missingPayloadAttempts++;
           console.error(`Error in ${rpcid} request (attempt ${attempt}/${_Api.MAX_RETRIES}):`, lastError.message);
           if (attempt < _Api.MAX_RETRIES) {
             const delay = _Api.RETRY_BASE_DELAY_MS * attempt;
@@ -411,7 +487,13 @@
           }
         }
       }
-      throw lastError ?? new Error(`${rpcid} request failed after ${_Api.MAX_RETRIES} attempts`);
+      throw new ApiRequestError(
+        `${rpcid} request failed after ${_Api.MAX_RETRIES} attempts: ${lastError?.message ?? "unknown error"}`,
+        // Every attempt came back without a payload: Google consistently
+        // refuses this request, so let write batches split it like a rejection.
+        // If any attempt failed some other way, it may be transient: keep it retryable.
+        { rpcid, retryable: missingPayloadAttempts < _Api.MAX_RETRIES }
+      );
     }
     async getItemsByTakenDate(timestamp = null, source = null, pageId = null, pageSize = 500, parseResponse = true) {
       let sourceCode;
@@ -506,7 +588,7 @@
       const requestData = [null, 1, dedupKeyArray, 3];
       try {
         const response = await this.makeApiRequest(rpcid, requestData);
-        return response[0];
+        return response?.[0];
       } catch (error) {
         console.error("Error in moveItemsToTrash:", error);
         throw error;
@@ -517,7 +599,7 @@
       const requestData = [null, 3, dedupKeyArray, 2];
       try {
         const response = await this.makeApiRequest(rpcid, requestData);
-        return response[0];
+        return response?.[0];
       } catch (error) {
         console.error("Error in restoreFromTrash:", error);
         throw error;
@@ -575,7 +657,11 @@
       const requestData = [albumName, null, 2];
       try {
         const response = await this.makeApiRequest(rpcid, requestData);
-        return response?.[0]?.[0];
+        const albumMediaKey = response?.[0]?.[0];
+        if (typeof albumMediaKey !== "string" || !albumMediaKey) {
+          throw new Error(`Album "${albumName}" was not created: no album key in the response`);
+        }
+        return albumMediaKey;
       } catch (error) {
         console.error("Error in createAlbum:", error);
         throw error;
@@ -966,8 +1052,7 @@
       try {
         await api.makeApiRequest(rpcid, payload);
       } catch (e) {
-        const message = e instanceof Error ? e.message : String(e);
-        if (!message.includes("Missing payload in parsed response")) throw e;
+        if (!isApiRejection(e) || e.code !== void 0) throw e;
       }
     },
     async shareAlbum(albumMediaKey, emails) {
