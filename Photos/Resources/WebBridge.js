@@ -324,6 +324,7 @@
     "swbisb": remoteMatchesParse
   };
   function parser(data, rpcid) {
+    if (rpcid === "Z5xsfc" && Array.isArray(data) && data.length === 0) return { items: [] };
     if (!data?.length) return null;
     const parserFn = parserRegistry[rpcid];
     if (parserFn) return parserFn(data);
