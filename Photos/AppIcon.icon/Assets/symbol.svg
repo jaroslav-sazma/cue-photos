@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="80 56 864 864">
+  <g transform="translate(-102.36 -97.60) scale(1.200)">
+    <circle fill="#A8662A" cx="693.87" cy="434.43" r="36.72"/>
+    <circle fill="#A8662A" cx="693.87" cy="541.57" r="36.72"/>
+  </g>
+  <g transform="translate(27.04 24.40) scale(0.950)">
+    <path fill="#A8662A" d="M408 564L480 442L526 514L554 474L627 564Z"/>
+    <circle fill="#A8662A" cx="570" cy="416" r="26"/>
+  </g>
+</svg>
